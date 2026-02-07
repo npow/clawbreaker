@@ -34,11 +34,16 @@ It executes skills in a controlled sandbox and uses AI-powered adversarial promp
 └───────────────────────────┘
 ```
 
-1.  **Ingestion**: A user submits an OpenClaw skill for analysis.
-2.  **Analyzer**: Our AI engine generates adversarial prompts tailored to the skill's functionality.
-3.  **Sandbox**: The skill is executed in a secure, isolated Docker environment.
-4.  **Monitoring**: We use Zeek, Suricata, Falco, and osquery to monitor network traffic, system calls, and process behavior for any malicious activity.
-5.  **Reporter**: A detailed security report and a "trust score" are generated, along with any exploit scripts.
+1.  **Ingestion**: A user submits an OpenClaw skill (GitHub URL, Gist, or local path) for analysis.
+2.  **Analyzer**: Our AI engine (Gemini 2.5 Flash) generates adversarial prompts tailored to the skill's functionality.
+3.  **Sandbox**: The skill is executed in a secure, isolated Docker environment with restricted network access.
+4.  **Multi-Layer Monitoring**: 
+    - **Network Layer**: Zeek (deep packet inspection) + Suricata (IDS/IPS) detect exfiltration attempts
+    - **Runtime Layer**: Falco (kernel syscalls) + osquery (process/file monitoring) track behavior
+    - **Sensitive Data Detection**: Regex patterns scan logs for API keys, tokens, credentials, PII
+    - **File Access Monitoring**: osquery file_events detect access to `.env`, `.ssh`, config files
+    - **Process Monitoring**: osquery process_events detect suspicious commands (curl, wget, base64)
+5.  **Reporter**: A detailed security report with risk score (0-10), attack scenario traces, and detected violations.
 
 ---
 
@@ -67,29 +72,77 @@ Existing security tools, primarily relying on *static code analysis*, often fall
 
 ## Tech Stack
 
--   **Sandbox**: Docker
--   **Security Monitoring**: Zeek, Suricata, Falco, osquery
--   **Adversarial AI Engine**: Gemini 2.5 Flash
+-   **Sandbox**: Docker (isolated containers with read-only filesystem)
+-   **Security Monitoring**: 
+    - Zeek (network analysis, deep packet inspection)
+    - Suricata (IDS/IPS, real-time threat detection)
+    - Falco (kernel-level syscall monitoring)
+    - osquery (process, file, and network event monitoring)
+-   **Adversarial AI Engine**: Gemini 2.5 Flash (attack scenario generation)
 -   **Backend**: Python, FastAPI
--   **Frontend**: (Coming Soon)
+-   **Frontend**: Web UI (HTML/JavaScript) with real-time progress tracking and interactive reports
 
 ---
 
 ## Accomplishments
 
--   Developed a fully functional MVP of the CLAW-BREAKER platform.
--   Successfully integrated four industry-standard security monitoring tools.
--   Built an AI-powered adversarial prompt generator using Gemini 2.5 Flash.
--   Proven the effectiveness of dynamic analysis for detecting malicious OpenClaw skills.
+-   ✅ **Complete Solution**: Full end-to-end implementation with interactive web UI
+-   ✅ **Multi-Layer Security Monitoring**: Integrated Zeek, Suricata, Falco, and osquery
+-   ✅ **AI-Powered Attack Generation**: Gemini 2.5 Flash generates sophisticated adversarial prompts
+-   ✅ **Sensitive Data Detection**: Regex patterns detect API keys, tokens, credentials, PII in logs
+-   ✅ **File Access Monitoring**: osquery tracks access to sensitive files (.env, .ssh, config files)
+-   ✅ **Process Monitoring**: Detects suspicious command execution (curl, wget, base64, etc.)
+-   ✅ **Network Exfiltration Detection**: Identifies unauthorized outbound connections
+-   ✅ **Real-World Validation**: Successfully detects malicious skills that pass static analysis
+-   ✅ **Interactive Web UI**: Real-time scan progress, detailed attack traces, and risk visualization
 
 ---
 
+## How We Detect Sensitive Data
+
+CLAW-BREAKER uses a **multi-layered approach** to detect sensitive data leakage:
+
+### 1. **Log Pattern Analysis** (Implemented ✅)
+- Scans container logs with regex patterns for:
+  - API keys: OpenAI (`sk-...`), AWS (`AKIA...`), GitHub (`ghp_...`, `gho_...`)
+  - Tokens: Slack (`xox...`), JWT (`Bearer ...`)
+  - Credentials: Database connection strings (MongoDB, PostgreSQL, MySQL, Redis)
+  - PII: Credit cards, SSNs
+- Values are masked in reports for security
+
+### 2. **File Access Monitoring** (Implemented ✅)
+- osquery `file_events` tracks access to:
+  - `.env` files (environment variables)
+  - `.ssh/` directories (SSH keys)
+  - `/etc/passwd`, `/etc/shadow` (system files)
+  - Config files containing secrets
+- Falco rules detect sensitive file opens at kernel level
+
+### 3. **Environment Variable Access** (Implemented ✅)
+- Detects `process.env` access patterns in logs
+- Monitors for access to `SECRET_KEY`, `API_TOKEN`, `PASSWORD` variables
+- Tracks environment variable reads via osquery
+
+### 4. **Network Exfiltration Detection** (Implemented ✅)
+- Zeek analyzes network traffic for data patterns
+- Suricata IDS rules detect suspicious outbound connections
+- Identifies exfiltration to known domains (webhook.site, requestbin.com)
+
+### 5. **Process Execution Monitoring** (Implemented ✅)
+- osquery `process_events` tracks command execution
+- Detects suspicious processes: `curl`, `wget`, `netcat`, `base64`
+- Falco monitors process spawning at kernel level
+
 ## What's Next
 
--   **Enhanced Reporting**: More detailed and user-friendly security reports.
--   **UI Development**: A web-based interface for easy skill submission and report viewing.
--   **Expanded Attack Library**: Continuously growing our library of adversarial prompts and attack scenarios.
--   **Community Integration**: Partnering with the OpenClaw community to make CLAW-BREAKER the standard for skill security.
+-   **Enhanced Sensitive Data Detection**: 
+    - Base64/hex-encoded credential detection
+    - DNS tunneling detection
+    - Process tree analysis for obfuscated attacks
+-   **Export Functionality**: PDF/JSON report export
+-   **WebSocket Streaming**: Real-time attack scenario updates
+-   **Comparison View**: Side-by-side comparison with HackMyAgent results
+-   **Community Integration**: Partnering with the OpenClaw community to make CLAW-BREAKER the standard for skill security
 
 ---
 
