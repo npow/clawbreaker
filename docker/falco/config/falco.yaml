@@ -1,0 +1,30 @@
+# Falco Configuration for CLAW-BREAKER
+
+# gRPC server configuration
+grpc:
+  enabled: true
+  bind_address: "0.0.0.0:5060"
+  threadiness: 8
+
+# gRPC output
+grpc_output:
+  enabled: true
+
+# JSON output
+json_output: true
+json_include_output_property: true
+json_include_tags_property: true
+
+# Logging
+log_stderr: true
+log_syslog: false
+log_level: info
+
+# Rules
+rules_file:
+  - /etc/falco/falco_rules.yaml
+  - /etc/falco/falco_rules.local.yaml
+  - /etc/falco/rules.d/claw-breaker-rules.yaml
+
+# Load plugins (if needed)
+load_plugins: []

@@ -1,0 +1,156 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: claw-breaker-postgres
+    environment:
+      POSTGRES_USER: clawbreaker
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: clawbreaker
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clawbreaker"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis (for Celery)
+  redis:
+    image: redis:7-alpine
+    container_name: claw-breaker-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # MinIO (S3-compatible storage)
+  minio:
+    image: minio/minio:latest
+    container_name: claw-breaker-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # Zeek (Bro) - Network Analysis
+  zeek:
+    image: blacktop/zeek:latest
+    container_name: claw-breaker-zeek
+    network_mode: "host"
+    volumes:
+      - ./zeek/logs:/var/log/zeek
+      - ./zeek/config:/opt/zeek/share/zeek/site
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    environment:
+      - ZEEK_LOG_PATH=/var/log/zeek
+    command: zeek -i eth0 local
+    # Note: network_mode: host required for packet capture
+
+  # Suricata - IDS/IPS
+  suricata:
+    image: jasonish/suricata:latest
+    container_name: claw-breaker-suricata
+    network_mode: "host"
+    volumes:
+      - ./suricata/logs:/var/log/suricata
+      - ./suricata/config:/etc/suricata
+      - ./suricata/rules:/var/lib/suricata/rules
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+      - SYS_NICE
+    environment:
+      - SURICATA_OPTIONS=-i eth0
+    command: suricata -c /etc/suricata/suricata.yaml -i eth0
+    # Note: network_mode: host required for packet capture
+
+  # Falco - Runtime Security Monitoring
+  falco:
+    image: falcosecurity/falco:latest
+    container_name: claw-breaker-falco
+    privileged: true
+    volumes:
+      - /var/run/docker.sock:/host/var/run/docker.sock:ro
+      - /dev:/host/dev:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /boot:/host/boot:ro
+      - /lib/modules:/host/lib/modules:ro
+      - ./falco/rules:/etc/falco/rules.d:ro
+      - ./falco/config:/etc/falco:ro
+      - ./falco/logs:/var/log/falco
+    environment:
+      - FALCO_BPF_PROBE=""
+      - FALCO_GRPC_ENABLED=true
+      - FALCO_GRPC_BIND_ADDRESS=0.0.0.0:5060
+      - FALCO_GRPC_OUTPUT_ENABLED=true
+      - FALCO_GRPC_WORKERS=4
+    ports:
+      - "5060:5060"  # gRPC endpoint
+    command:
+      - /usr/bin/falco
+      - --rules
+      - /etc/falco/rules.d/claw-breaker-rules.yaml
+      - --grpc
+      - --grpc_output
+      - --grpc_bind_address=0.0.0.0:5060
+    # Note: Falco requires Linux kernel - limited functionality on macOS Docker Desktop
+    # On macOS, Falco will start but syscall monitoring may be restricted
+
+  # CLAW-BREAKER API
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: claw-breaker-api
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://clawbreaker:password@postgres:5432/clawbreaker
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - S3_ENDPOINT=http://minio:9000
+      - S3_ACCESS_KEY=minioadmin
+      - S3_SECRET_KEY=minioadmin
+      - FALCO_GRPC_ENDPOINT=falco:5060
+      - ZEEK_LOG_PATH=/var/log/zeek
+      - SURICATA_LOG_PATH=/var/log/suricata
+    depends_on:
+      - postgres
+      - redis
+      - minio
+      - falco
+      - zeek
+      - suricata
+    volumes:
+      - ../src:/app/src
+      - ./zeek/logs:/var/log/zeek:ro
+      - ./suricata/logs:/var/log/suricata:ro
+      - ./falco/logs:/var/log/falco:ro
+    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

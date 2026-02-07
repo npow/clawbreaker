@@ -1,0 +1,8 @@
+--config_path=/etc/osquery/osquery.conf
+--flagfile=/etc/osquery/osquery.flags
+--database_path=/var/osquery/osquery.db
+--logger_path=/var/log/osquery
+--pidfile=/tmp/osqueryd.pid
+--disable_events=false
+--enable_file_events=true
+--enable_process_events=true
