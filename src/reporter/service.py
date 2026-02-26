@@ -193,9 +193,13 @@ This report summarizes security vulnerabilities discovered in the skill `{report
             "MEDIUM": 5.0,
             "LOW": 2.5
         }
+        severity_order = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
         
         # Use highest severity vulnerability as base score
-        max_severity = max(v.severity for v in vulnerabilities)
+        max_severity = max(
+            (v.severity for v in vulnerabilities),
+            key=lambda sev: severity_order.get(sev, 0),
+        )
         base_score = severity_scores.get(max_severity, 5.0)
         
         # Adjust based on number of vulnerabilities

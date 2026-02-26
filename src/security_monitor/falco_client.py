@@ -1,6 +1,7 @@
 """Falco gRPC client for real-time event collection"""
 
 import grpc
+import logging
 from typing import Iterator, Dict, Any, Optional
 import json
 
@@ -27,6 +28,7 @@ class FalcoClient:
         self.endpoint = endpoint or settings.falco_grpc_endpoint or "localhost:5060"
         self.channel = None
         self.stub = None
+        self._logger = logging.getLogger(__name__)
     
     def connect(self):
         """Connect to Falco gRPC endpoint"""
@@ -44,7 +46,7 @@ class FalcoClient:
         """Fallback to HTTP API if gRPC not available"""
         # Falco also supports HTTP output
         # For MVP, we'll read from Falco logs or use HTTP endpoint
-        pass
+        self._logger.info("using falco log fallback endpoint=%s", self.endpoint)
     
     def get_events(self, container_id: Optional[str] = None) -> Iterator[Dict[str, Any]]:
         """
@@ -98,8 +100,8 @@ class FalcoClient:
                         yield event
                     except json.JSONDecodeError:
                         continue
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("failed reading falco logs err=%s", exc)
     
     def _parse_falco_event(self, response) -> Optional[Dict[str, Any]]:
         """Parse Falco gRPC response to event dict"""

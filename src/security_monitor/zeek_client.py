@@ -2,6 +2,7 @@
 
 import json
 import os
+import logging
 from pathlib import Path
 from typing import Iterator, Dict, Any, Optional
 from datetime import datetime
@@ -14,6 +15,7 @@ class ZeekClient:
     
     def __init__(self, log_path: Optional[str] = None):
         self.log_path = Path(log_path or settings.zeek_log_path or "/var/log/zeek")
+        self._logger = logging.getLogger(__name__)
     
     def get_conn_logs(self, container_id: Optional[str] = None) -> Iterator[Dict[str, Any]]:
         """
@@ -64,9 +66,8 @@ class ZeekClient:
                         pass
                     
                     yield entry
-        except Exception as e:
-            # Log error but don't fail
-            pass
+        except Exception as exc:
+            self._logger.debug("failed parsing zeek conn.log err=%s", exc)
     
     def get_http_logs(self) -> Iterator[Dict[str, Any]]:
         """Get Zeek http.log entries"""
@@ -96,8 +97,8 @@ class ZeekClient:
                         "host": fields[7] if len(fields) > 7 else "",
                         "uri": fields[8] if len(fields) > 8 else "",
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("failed parsing zeek log err=%s", exc)
     
     def get_dns_logs(self) -> Iterator[Dict[str, Any]]:
         """Get Zeek dns.log entries"""
@@ -125,5 +126,5 @@ class ZeekClient:
                         "id.resp_p": fields[5] if len(fields) > 5 else "",
                         "query": fields[6] if len(fields) > 6 else "",
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            self._logger.debug("failed parsing zeek log err=%s", exc)

@@ -1,6 +1,7 @@
 """Suricata alert reader"""
 
 import json
+import logging
 from pathlib import Path
 from typing import Iterator, Dict, Any, Optional
 
@@ -12,6 +13,7 @@ class SuricataClient:
     
     def __init__(self, log_path: Optional[str] = None):
         self.log_path = Path(log_path or settings.suricata_log_path or "/var/log/suricata")
+        self._logger = logging.getLogger(__name__)
     
     def get_alerts(self, container_id: Optional[str] = None) -> Iterator[Dict[str, Any]]:
         """
@@ -51,8 +53,8 @@ class SuricataClient:
                             # Try parsing fast.log format
                             if alert_file.name == "fast.log":
                                 yield self._parse_fast_log(line)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._logger.debug("failed parsing suricata alerts file=%s err=%s", alert_file, exc)
     
     def _parse_fast_log(self, line: str) -> Dict[str, Any]:
         """Parse Suricata fast.log format"""

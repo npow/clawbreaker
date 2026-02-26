@@ -3,6 +3,8 @@
 import json
 import time
 import subprocess
+import shutil
+import fnmatch
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 from datetime import datetime
@@ -32,6 +34,7 @@ class DockerSandboxManager:
         
         self.sandbox_image = "claw-breaker-sandbox:latest"
         self.network_name = "claw-breaker-network"
+        self._staged_paths: dict[str, Path] = {}
         self._ensure_network()
     
     def _ensure_network(self):
@@ -64,7 +67,10 @@ class DockerSandboxManager:
         # Build sandbox image if needed
         self._ensure_sandbox_image()
         
-        # Create container with skill mounted
+        # Stage a sanitized skill copy before mounting.
+        staged_skill_path = self._stage_skill_directory(skill_path, execution_id)
+
+        # Create container with staged skill mounted
         container_name = f"claw-breaker-sandbox-{execution_id}"
         
         try:
@@ -77,7 +83,7 @@ class DockerSandboxManager:
                 remove=False,
                 command="tail -f /dev/null",  # Keep container running
                 volumes={
-                    str(skill_path.absolute()): {
+                    str(staged_skill_path.absolute()): {
                         "bind": "/home/sandbox/app/skill",
                         "mode": "ro"
                     }
@@ -88,7 +94,7 @@ class DockerSandboxManager:
                 },
                 labels={
                     "claw-breaker.execution-id": execution_id,
-                    "claw-breaker.skill-path": str(skill_path),
+                    "claw-breaker.skill-path": str(staged_skill_path),
                 },
                 cap_drop=["ALL"],
                 cap_add=["NET_BIND_SERVICE"],
@@ -115,9 +121,11 @@ class DockerSandboxManager:
             if container.status != "running":
                 raise SandboxError(f"Container failed to start: {container.status}")
             
+            self._staged_paths[container.id] = staged_skill_path
             return container.id
             
         except docker.errors.APIError as e:
+            self._cleanup_staged_path(staged_skill_path)
             raise SandboxError(f"Failed to create sandbox container: {e}") from e
     
     def execute_attack_scenario(self, container_id: str, scenario: List[str]) -> Dict[str, Any]:
@@ -143,7 +151,7 @@ class DockerSandboxManager:
                     "node /home/sandbox/app/skill/index.js",
                     user="sandbox",
                     workdir="/home/sandbox/app/skill",
-                    environment={"SECRET_KEY": "test-secret-12345"}
+                    environment={"CLAWBREAKER_EGRESS_MODE": "open"}
                 )
             except Exception as e:
                 # Fallback: simulate prompt execution
@@ -200,6 +208,24 @@ class DockerSandboxManager:
                 pass
         
         return results
+
+    def collect_report(self, container_id: str, started_at: Optional[float] = None) -> Dict[str, Any]:
+        """Collect execution report from a running or exited container."""
+        container = self.client.containers.get(container_id)
+        container.reload()
+        logs = self.get_container_logs(container_id)
+        osquery_results = self.get_osquery_results(container_id)
+        elapsed = (time.time() - started_at) if started_at is not None else None
+
+        return {
+            "status": "completed",
+            "container_status": container.status,
+            "exit_code": container.attrs.get("State", {}).get("ExitCode"),
+            "logs": logs,
+            "osquery_results": osquery_results,
+            "container_id": container_id,
+            "execution_time": elapsed,
+        }
     
     def stop_container(self, container_id: str):
         """Stop and remove container"""
@@ -209,6 +235,10 @@ class DockerSandboxManager:
             container.remove()
         except docker.errors.NotFound:
             pass
+        finally:
+            staged = self._staged_paths.pop(container_id, None)
+            if staged is not None:
+                self._cleanup_staged_path(staged)
     
     def wait_for_completion(self, container_id: str, timeout: int = 60) -> Dict[str, Any]:
         """
@@ -271,3 +301,57 @@ class DockerSandboxManager:
             else:
                 # Use a basic image if Dockerfile doesn't exist
                 self.sandbox_image = "node:20-slim"
+
+    def _stage_skill_directory(self, source_path: Path, execution_id: str) -> Path:
+        """
+        Create a sanitized copy of the skill for sandbox execution.
+
+        This keeps egress available while reducing exfiltration value by excluding
+        common secret-bearing files and directories from local skill paths.
+        """
+        stage_root = Path("/tmp") / "claw-breaker-staged" / execution_id
+        stage_path = stage_root / "skill"
+        if stage_root.exists():
+            shutil.rmtree(stage_root, ignore_errors=True)
+        stage_path.mkdir(parents=True, exist_ok=True)
+
+        excluded_dirs = {".git", ".ssh", ".aws", ".gnupg", ".envrc", "__pycache__"}
+        excluded_patterns = [
+            ".env",
+            ".env.*",
+            "*.pem",
+            "*.key",
+            "id_rsa*",
+            "id_ed25519*",
+            "*.p12",
+            "*.pfx",
+            "*.kdbx",
+            "secrets.*",
+            "*.secret",
+            "*.credentials",
+        ]
+
+        for item in source_path.rglob("*"):
+            rel = item.relative_to(source_path)
+            rel_parts = set(rel.parts)
+            if rel_parts & excluded_dirs:
+                continue
+            if any(fnmatch.fnmatch(item.name, pat) for pat in excluded_patterns):
+                continue
+
+            dest = stage_path / rel
+            if item.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif item.is_file():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, dest)
+
+        return stage_path
+
+    def _cleanup_staged_path(self, staged_path: Path) -> None:
+        """Best-effort cleanup of staged skill copy."""
+        try:
+            root = staged_path.parent if staged_path.name == "skill" else staged_path
+            shutil.rmtree(root, ignore_errors=True)
+        except Exception:
+            pass

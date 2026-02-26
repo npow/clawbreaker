@@ -1,22 +1,17 @@
-"""Scan API routes"""
+"""Scan API routes."""
 
-from fastapi import APIRouter, HTTPException, Header, BackgroundTasks
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
-import uuid
-from datetime import datetime
 
-from ...analyzer import ScanAnalyzer
-from ...reporter import ReportGenerator
-from ...models.execution import TestExecution
-from ...models.report import VulnerabilityReport
+from ...application.orchestrator import ScanOrchestrator
+from ...application.repository import get_repository
 from ...config import settings
+from ...domain.scan_status import ScanStatus
 
 router = APIRouter(prefix="/api/v1/scan", tags=["scan"])
-
-# In-memory storage for MVP (replace with database in production)
-executions: Dict[str, TestExecution] = {}
-reports: Dict[str, VulnerabilityReport] = {}
+orchestrator = ScanOrchestrator(get_repository())
 
 
 class ScanRequest(BaseModel):
@@ -47,18 +42,11 @@ async def create_scan(
     if not source_type or not source:
         raise HTTPException(status_code=400, detail="Invalid skill_source")
     
-    execution_id = str(uuid.uuid4())
-    
-    # Start scan in background
-    analyzer = ScanAnalyzer()
-    background_tasks.add_task(run_scan, analyzer, execution_id, source_type, source, request.options)
-    
-    executions[execution_id] = TestExecution(
-        execution_id=execution_id,
-        skill_id="",
-        skill_name="",
-        start_time=None,
-        status="queued"
+    execution_id = orchestrator.submit_scan(
+        source_type=source_type,
+        source=source,
+        options=request.options,
+        background_tasks=background_tasks,
     )
     
     return ScanResponse(
@@ -71,22 +59,21 @@ async def create_scan(
 @router.get("/{execution_id}")
 async def get_scan_status(execution_id: str):
     """Get scan status and results"""
-    if execution_id not in executions:
+    execution = get_repository().get_execution(execution_id)
+    if execution is None:
         raise HTTPException(status_code=404, detail="Scan not found")
-    
-    execution = executions[execution_id]
-    
+
     # Calculate progress based on status
     progress = 0
-    if execution.status == "queued":
+    if execution.status == ScanStatus.QUEUED.value:
         progress = 10
-    elif execution.status == "running":
+    elif execution.status == ScanStatus.RUNNING.value:
         # Estimate progress based on attack scenarios
         total_scenarios = len(execution.attack_scenarios) if execution.attack_scenarios else 3
         progress = min(40 + (total_scenarios * 15), 90)
-    elif execution.status == "completed":
+    elif execution.status in {ScanStatus.COMPLETED.value, ScanStatus.TIMEOUT.value}:
         progress = 100
-    elif execution.status == "failed":
+    elif execution.status == ScanStatus.FAILED.value:
         progress = 0
     
     return {
@@ -96,61 +83,9 @@ async def get_scan_status(execution_id: str):
         "progress": progress,
         "attack_scenarios": len(execution.attack_scenarios) if execution.attack_scenarios else 0,
         "vulnerabilities_found": len(execution.violations) if execution.violations else 0,
-        "report_url": f"/api/v1/report/{execution_id}" if execution.status == "completed" else None
+        "report_url": (
+            f"/api/v1/report/{execution_id}"
+            if execution.status == ScanStatus.COMPLETED.value
+            else None
+        ),
     }
-
-
-def run_scan(analyzer: ScanAnalyzer, execution_id: str, source_type: str, source: str, options: Optional[dict]):
-    """Run scan in background"""
-    import logging
-    import traceback
-    logger = logging.getLogger(__name__)
-    
-    try:
-        logger.info(f"Starting scan for execution_id: {execution_id}, source: {source}")
-        
-        # Pass execution_id to analyzer so it uses the same ID
-        if options is None:
-            options = {}
-        options["execution_id"] = execution_id
-        
-        # Define callback to update execution in dict as scan progresses
-        def update_execution(execution):
-            """Update execution in dict so status endpoint can see progress"""
-            executions[execution_id] = execution
-        
-        options["update_execution_callback"] = update_execution
-        
-        # Update status to running immediately
-        if execution_id in executions:
-            executions[execution_id].status = "running"
-        
-        # Run the scan - analyzer will call update_execution_callback when attack scenarios are generated
-        execution = analyzer.analyze_skill(source_type, source, options)
-        
-        # Final update (in case callback wasn't called or execution changed)
-        executions[execution_id] = execution
-        
-        # Generate report
-        if execution.status == "completed":
-            reporter = ReportGenerator()
-            report = reporter.generate_report(execution)
-            reports[execution_id] = report
-            logger.info(f"Scan completed successfully: {execution_id}")
-    except Exception as e:
-        error_msg = f"Scan failed for {execution_id}: {str(e)}\n{traceback.format_exc()}"
-        logger.error(error_msg)
-        print(f"ERROR: {error_msg}")  # Also print to stdout for visibility
-        
-        if execution_id in executions:
-            executions[execution_id].status = "failed"
-        else:
-            # Create failed execution record
-            executions[execution_id] = TestExecution(
-                execution_id=execution_id,
-                skill_id="",
-                skill_name="",
-                start_time=datetime.now(),
-                end_time=datetime.now(),
-                status="failed"
-            )

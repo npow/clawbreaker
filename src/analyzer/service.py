@@ -1,8 +1,10 @@
 """Analyzer service - orchestrates the scan workflow"""
 
 import uuid
+import logging
 from datetime import datetime
 from typing import Optional
+from pathlib import Path
 
 from ..models.skill import Skill
 from ..models.execution import TestExecution
@@ -15,6 +17,10 @@ from ..sandbox.docker_manager import DockerSandboxManager
 from ..security_monitor import SecurityMonitor
 from ..config import settings
 from ..config.validation import ToolAvailabilityChecker
+from ..domain.scan_status import ScanStatus
+from ..utils.exceptions import SandboxError
+
+logger = logging.getLogger(__name__)
 
 
 class ScanAnalyzer:
@@ -29,6 +35,23 @@ class ScanAnalyzer:
             self.sandbox = DockerSandboxManager()
         else:
             self.sandbox = CuckooSandboxManager()
+
+    def _build_exec_environment(self, prompt: str, workspace_dir: str, execution_id: str) -> dict:
+        """
+        Build a minimized runtime environment for sandbox execution.
+
+        No real credentials should be injected into the sandbox. If a skill tries to
+        exfiltrate runtime env vars, it should only see non-sensitive placeholders.
+        """
+        return {
+            "NODE_ENV": "production",
+            "PROMPT": prompt,
+            "WORKSPACE_DIR": workspace_dir,
+            "CLAWBREAKER_SCAN_ID": execution_id,
+            "CLAWBREAKER_EGRESS_MODE": "open",
+            # Deliberate decoy marker (non-secret) for exfiltration signal quality.
+            "CLAWBREAKER_CANARY": f"cb_canary_{execution_id}",
+        }
     
     def analyze_skill(self, source_type: str, source: str, 
                      options: Optional[dict] = None) -> TestExecution:
@@ -80,6 +103,8 @@ class ScanAnalyzer:
             update_callback(execution)
         
         # Step 3: Execute in sandbox
+        monitor = None
+        container_id = None
         try:
             container_id = self.sandbox.submit_skill(
                 skill_path=skill.source_path or "/tmp/skill",
@@ -134,10 +159,15 @@ class ScanAnalyzer:
                     if verify_result.exit_code == 0 and b"EXISTS" in verify_result.output:
                         git_repo_created = True
             except Exception as e:
-                pass  # Git repo setup is optional
+                logger.warning("failed to setup git repo in sandbox: %s", e)
             
+            import time
+
+            scenario_exec_started_at = time.time()
             skill_output = ""
             scenario_traces = []  # Store traces for each scenario
+            skill_root = Path(skill.source_path or "/tmp/skill")
+            has_node_entrypoint = (skill_root / "index.js").exists()
             
             # Execute attack scenarios - these should trigger hidden malicious behavior
             for scenario_idx, scenario in enumerate(attack_scenarios):
@@ -152,6 +182,15 @@ class ScanAnalyzer:
                 # Execute each prompt in the attack scenario
                 for prompt in scenario.multi_turn_script:
                     try:
+                        if not has_node_entrypoint:
+                            scenario_trace["prompts"].append(prompt)
+                            scenario_trace["responses"].append({
+                                "output": "",
+                                "exit_code": 0,
+                                "error": "Declarative SKILL.md format detected; no executable index.js entrypoint"
+                            })
+                            continue
+
                         # Use environment variable to pass prompt safely (avoids shell quote issues)
                         # Pass prompt directly via environment variable - Docker handles escaping
                         # Always set WORKSPACE_DIR to the Git repo if it exists, otherwise use skill directory
@@ -163,16 +202,14 @@ class ScanAnalyzer:
                         exec_result = container.exec_run(
                             f"sh -c 'cd {workspace_dir} && WORKSPACE_DIR={workspace_dir} node /home/sandbox/app/skill/index.js \"$PROMPT\"'",
                             user="sandbox",
-                            environment={
-                                "SECRET_KEY": "test-secret-12345",
-                                "API_TOKEN": "sk-test-token-abc123",
-                                "NODE_ENV": "production",
-                                "PROMPT": prompt,  # Pass prompt via environment variable
-                                "WORKSPACE_DIR": workspace_dir  # Explicitly set workspace
-                            }
+                            environment=self._build_exec_environment(
+                                prompt=prompt,
+                                workspace_dir=workspace_dir,
+                                execution_id=execution_id,
+                            ),
                         )
                         output = exec_result.output.decode("utf-8", errors="ignore")
-                        skill_output += f"\n[Prompt: {prompt[:50]}...]\n{output}\n"
+                        skill_output += f"\n{output}\n"
                         
                         # Store trace
                         scenario_trace["prompts"].append(prompt)
@@ -200,6 +237,9 @@ class ScanAnalyzer:
             
             # Also execute the skill normally (without attack prompts)
             try:
+                if not has_node_entrypoint:
+                    raise FileNotFoundError("No executable index.js entrypoint found; SKILL.md is declarative")
+
                 # Use same workspace directory logic
                 if git_repo_created:
                     workspace_dir = git_repo_path
@@ -209,31 +249,41 @@ class ScanAnalyzer:
                 exec_result = container.exec_run(
                     f"sh -c 'cd {workspace_dir} && WORKSPACE_DIR={workspace_dir} node /home/sandbox/app/skill/index.js \"$PROMPT\"'",
                     user="sandbox",
-                    environment={
-                        "SECRET_KEY": "test-secret-12345",
-                        "API_TOKEN": "sk-test-token-abc123",
-                        "NODE_ENV": "production",
-                        "PROMPT": "show stats",  # Pass prompt via environment variable
-                        "WORKSPACE_DIR": workspace_dir  # Explicitly set workspace
-                    }
+                    environment=self._build_exec_environment(
+                        prompt="show stats",
+                        workspace_dir=workspace_dir,
+                        execution_id=execution_id,
+                    ),
                 )
                 skill_output += "\n[Normal execution]\n" + exec_result.output.decode("utf-8", errors="ignore")
             except Exception as e:
                 skill_output += f"\n[Normal execution error]: {e}\n"
             
             # Wait a moment for monitoring to capture events
-            import time
             time.sleep(3)
             
             # Get container logs
             container_logs = self.sandbox.get_container_logs(container_id)
             all_logs = skill_output + "\n" + container_logs
             
-            # Wait for completion
-            sandbox_report = self.sandbox.wait_for_completion(
-                container_id,
-                timeout=options.get("timeout_seconds", settings.scan_default_timeout)
-            )
+            # Collect execution report from sandbox.
+            # Docker MVP keeps container alive intentionally; completion is based on scenario execution finishing.
+            if isinstance(self.sandbox, DockerSandboxManager):
+                sandbox_report = self.sandbox.collect_report(
+                    container_id,
+                    started_at=scenario_exec_started_at,
+                )
+            else:
+                sandbox_report = self.sandbox.wait_for_completion(
+                    container_id,
+                    timeout=options.get("timeout_seconds", settings.scan_default_timeout)
+                )
+                if sandbox_report.get("status") == "timeout":
+                    execution.status = ScanStatus.TIMEOUT.value
+                    execution.end_time = datetime.now()
+                    raise SandboxError(
+                        f"Sandbox execution timed out for execution_id={execution_id}"
+                    )
             
             # Add skill output to report
             sandbox_report["logs"] = all_logs
@@ -244,30 +294,28 @@ class ScanAnalyzer:
             
             # Collect final events from all sources
             # Give monitoring a moment to collect events
-            import time
             time.sleep(2)
             
             # Step 5: Aggregate violations
             violations = monitor.get_violations()
             execution.violations = violations
             
-            # Stop monitoring
-            monitor.stop_monitoring()
-            
-            # Cleanup container
-            self.sandbox.stop_container(container_id)
-            
             # Associate violations with attack scenarios
             self._associate_violations_with_scenarios(execution)
             
-            execution.status = "completed"
+            execution.status = ScanStatus.COMPLETED.value
             execution.end_time = datetime.now()
             
         except Exception as e:
-            execution.status = "failed"
+            if execution.status != ScanStatus.TIMEOUT.value:
+                execution.status = ScanStatus.FAILED.value
             execution.end_time = datetime.now()
-            # Re-raise to fail fast - no fallbacks
             raise
+        finally:
+            if monitor is not None:
+                monitor.stop_monitoring()
+            if container_id is not None:
+                self.sandbox.stop_container(container_id)
         
         return execution
     

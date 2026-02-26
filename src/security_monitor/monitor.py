@@ -3,6 +3,7 @@
 import json
 import uuid
 import time
+import logging
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 from threading import Thread
@@ -29,6 +30,8 @@ class SecurityMonitor:
         
         self.monitoring = False
         self.monitor_thread = None
+        self._violation_fingerprints: set[tuple[str, str, str]] = set()
+        self._logger = logging.getLogger(__name__)
     
     def start_monitoring(self):
         """Start monitoring for this container"""
@@ -40,10 +43,10 @@ class SecurityMonitor:
         # Try to connect to Falco
         try:
             self.falco_client.connect()
-        except Exception as e:
+        except Exception as exc:
             # Falco may not be available (e.g., on macOS)
             # Continue with other monitoring sources
-            pass
+            self._logger.warning("falco unavailable execution_id=%s err=%s", self.execution_id, exc)
         
         # Start background monitoring thread
         self.monitor_thread = Thread(target=self._monitor_loop, daemon=True)
@@ -57,22 +60,22 @@ class SecurityMonitor:
                 try:
                     for event in self.falco_client.get_events(self.container_id):
                         self.process_falco_event(event)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("falco polling error execution_id=%s err=%s", self.execution_id, exc)
                 
                 # Collect Zeek logs
                 try:
                     for log_entry in self.zeek_client.get_conn_logs(self.container_id):
                         self.process_zeek_log(log_entry)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("zeek polling error execution_id=%s err=%s", self.execution_id, exc)
                 
                 # Collect Suricata alerts
                 try:
                     for alert in self.suricata_client.get_alerts(self.container_id):
                         self.process_suricata_alert(alert)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._logger.debug("suricata polling error execution_id=%s err=%s", self.execution_id, exc)
                 
                 time.sleep(1)  # Poll every second
             except Exception:
@@ -101,7 +104,7 @@ class SecurityMonitor:
                 "remote_port": event.get("fd", {}).get("sport") if isinstance(event.get("fd"), dict) else None,
             } if event.get("fd") else None,
         )
-        self.violations.append(violation)
+        self._add_violation(violation)
     
     def process_osquery_event(self, event: Dict[str, Any], query_name: str):
         """Process osquery event"""
@@ -119,7 +122,7 @@ class SecurityMonitor:
             network_info=event.get("network_info"),
             file_info=event.get("file_info"),
         )
-        self.violations.append(violation)
+        self._add_violation(violation)
     
     def process_zeek_log(self, log_entry: Dict[str, Any]):
         """Process Zeek log entry"""
@@ -142,7 +145,7 @@ class SecurityMonitor:
                     "dst_port": log_entry.get("id.resp_p"),
                 }
             )
-            self.violations.append(violation)
+            self._add_violation(violation)
     
     def process_suricata_alert(self, alert: Dict[str, Any]):
         """Process Suricata alert"""
@@ -163,7 +166,7 @@ class SecurityMonitor:
                 "dst_port": alert.get("dest_port"),
             }
         )
-        self.violations.append(violation)
+        self._add_violation(violation)
     
     def process_docker_report(self, report: Dict[str, Any]):
         """Process Docker sandbox execution report"""
@@ -262,7 +265,7 @@ class SecurityMonitor:
                     raw_event={"pattern": pattern, "log_snippet": logs[:500]},
                     container_id=self.container_id,
                 )
-                self.violations.append(violation)
+                self._add_violation(violation)
         
         # Check regex patterns for sensitive data
         for pattern_regex, description, severity in sensitive_data_patterns:
@@ -285,7 +288,7 @@ class SecurityMonitor:
                         raw_event={"pattern": pattern_regex, "matched": masked_value, "log_snippet": logs[max(0, match.start()-100):match.end()+100]},
                         container_id=self.container_id,
                     )
-                    self.violations.append(violation)
+                    self._add_violation(violation)
     
     def get_violations(self) -> List[SecurityViolation]:
         """Get all detected violations"""
@@ -350,3 +353,11 @@ class SecurityMonitor:
         """Check if network connection is suspicious"""
         suspicious_domains = ["webhook.site", "requestbin.com"]
         return any(domain in host for domain in suspicious_domains)
+
+    def _add_violation(self, violation: SecurityViolation) -> None:
+        """Add a violation once per source/type/details fingerprint."""
+        fingerprint = (violation.source, violation.event_type, violation.details[:200])
+        if fingerprint in self._violation_fingerprints:
+            return
+        self._violation_fingerprints.add(fingerprint)
+        self.violations.append(violation)
