@@ -1,12 +1,23 @@
 # CLAW-BREAKER
 
-CLAW-BREAKER exists for one job:
+CLAW-BREAKER exists for one outcome:
 
-**Before you install a third-party OpenClaw skill, tell me if it is safe enough to trust.**
+**Give you a clear trust decision before a third-party OpenClaw skill can touch your real environment.**
 
-If a skill is malicious or risky, you want evidence before it gets near your real agent, data, or credentials.
+Most malicious skills look normal during code review. The risk shows up only when they run.
+CLAW-BREAKER runs skills in a sandbox first, triggers risky behavior with adversarial prompts, and returns evidence you can act on.
 
-## Core Decision
+## Why It Matters
+
+Without runtime validation, you are guessing.
+
+- A bad skill can exfiltrate data or abuse tools after installation.
+- A static read can miss hidden trigger conditions.
+- A false sense of safety is worse than a visible warning.
+
+CLAW-BREAKER reduces that uncertainty before deployment.
+
+## What You Decide
 
 When evaluating a new skill, you need to answer three questions fast:
 
@@ -14,16 +25,16 @@ When evaluating a new skill, you need to answer three questions fast:
 2. **Can I reproduce that behavior, or is this a false alarm?**
 3. **Should I block, review, or allow this skill?**
 
-CLAW-BREAKER is built around that decision, not around static code style checks.
+CLAW-BREAKER is designed to answer those questions with observed behavior, not assumptions.
 
-## What You Get
+## Value You Get
 
 For each scan, CLAW-BREAKER gives you:
 
-- A **risk decision signal** (safe/review/block)
-- **Observed runtime behavior** from sandboxed execution
-- **Concrete evidence** (prompts, outputs, violation records)
-- A report you can use for **go/no-go installation decisions**
+- A **go/no-go trust signal** (`allow`, `review`, or `block`)
+- **Sandbox evidence** showing what the skill actually did
+- **Reproducible traces** (prompt paths, outputs, violations)
+- Faster reviews with less manual triage
 
 ## How It Works (Decision Flow)
 
