@@ -1,107 +1,99 @@
 # CLAW-BREAKER
 
-**Pre-Installation Security Scanner for OpenClaw Skills**
+CLAW-BREAKER exists for one job:
 
-CLAW-BREAKER benchmarks whether an OpenClaw skill is malicious **before you install it**. Unlike static code scanners, CLAW-BREAKER executes skills in a controlled sandbox and uses AI-powered adversarial prompts to discover logic bombs, injection vulnerabilities, and unauthorized action patterns.
+**Before you install a third-party OpenClaw skill, tell me if it is safe enough to trust.**
 
-## 🎯 Problem
+If a skill is malicious or risky, you want evidence before it gets near your real agent, data, or credentials.
 
-The OpenClaw ecosystem experienced "ClawHavoc" in 2026, where 341+ malicious skills bypassed static security checks by hiding malicious logic behind conditional triggers. These skills appear benign during code review but execute data exfiltration, unauthorized API calls, or privilege escalation when activated by specific user prompts. **You need to know if a skill is safe BEFORE installing it.**
+## The Job To Be Done
 
-## ✨ Solution
+When evaluating a new skill, you need to answer three questions fast:
 
-CLAW-BREAKER combines **industry-standard security tools** with AI-powered attack generation:
-- **Dynamic Execution Sandbox**: Docker-based isolated environment (replaces Cuckoo for MVP)
-- **Network Monitoring**: Zeek + Suricata for exfiltration detection and IDS/IPS
-- **Runtime Security**: Falco + osquery for kernel-level and process monitoring
-- **Adversarial AI Engine**: Gemini 2.5 Flash generates sophisticated attack scenarios
-- **Behavioral Analysis**: Monitors actual execution behavior vs static code analysis
-- **Skill Benchmarking**: Generates security score and reproducible exploit scripts
+1. **Will this skill try to do things it should not?**
+2. **Can I reproduce that behavior, or is this a false alarm?**
+3. **Should I block, review, or allow this skill?**
 
-## 🔍 How We Differ from HackMyAgent
+CLAW-BREAKER is built around that decision, not around static code style checks.
 
-**HackMyAgent** (Static Analysis):
-- ✅ 147+ static security checks
-- ✅ Configuration auto-fix
-- ✅ CVE detection
-- ✅ OASB-1 compliance framework
-- ❌ No code execution
-- ❌ No runtime monitoring
+## What You Get
 
-**CLAW-BREAKER** (Dynamic Testing):
-- ✅ Executes skills in isolated sandbox
-- ✅ Runtime security monitoring (Falco/osquery/Zeek/Suricata)
-- ✅ AI-generated adversarial prompts
-- ✅ Behavioral analysis (what code does vs what it looks like)
-- ❌ No static code analysis
-- ❌ No configuration auto-fix
+For each scan, CLAW-BREAKER gives you:
 
-**They're complementary**: Use HackMyAgent for static analysis, CLAW-BREAKER for behavioral testing.
+- A **risk decision signal** (safe/review/block)
+- **Observed runtime behavior** from sandboxed execution
+- **Concrete evidence** (prompts, outputs, violation records)
+- A report you can use for **go/no-go installation decisions**
 
-See [HACKMYAGENT_COMPARISON.md](HACKMYAGENT_COMPARISON.md) for detailed comparison.
+## How It Works (Decision Flow)
 
-## 🏗️ Architecture
+1. Submit a skill source (GitHub or local path).
+2. CLAW-BREAKER stages and runs the skill in an isolated sandbox.
+3. It drives the skill with adversarial prompts to trigger hidden behavior.
+4. Runtime monitoring captures suspicious actions.
+5. A report is generated with severity and supporting evidence.
 
+The output is intended for one operational action: **install, quarantine, or reject**.
+
+## Who This Is For
+
+- Operators running OpenClaw agents with third-party skills
+- Teams curating internal skill allowlists
+- Security reviewers who need runtime evidence before approval
+
+## Non-Goals
+
+CLAW-BREAKER is not trying to be:
+
+- A generic SAST platform
+- A full SOC/SIEM replacement
+- A guarantee that no future exploit is possible
+
+It is a **pre-installation behavioral gate** for skill trust decisions.
+
+## API
+
+### Start a scan
+
+`POST /api/v1/scan`
+
+```json
+{
+  "skill_source": {
+    "type": "github",
+    "url": "https://github.com/openclaw/openclaw/tree/main/skills/weather"
+  }
+}
 ```
-┌─────────────────────────────────────────────────────────────┐
-│              CLAW-BREAKER Platform                          │
-├─────────────────────────────────────────────────────────────┤
-│  Ingestion → Analyzer → Cuckoo Sandbox → Reporter           │
-│                                                               │
-│  Multi-Layer Security Monitoring:                           │
-│  • Zeek (Network Analysis + Exfiltration Detection)          │
-│  • Suricata (IDS/IPS)                                        │
-│  • Falco (Kernel-Level Monitoring)                           │
-│  • osquery (Process/Network Visibility)                     │
-│  • Elastic DED (ML-Based Anomaly Detection)                  │
-│  • Malcolm (Log Aggregation & Visualization)                │
-│  • Honeypots (Deception Endpoints)                           │
-└─────────────────────────────────────────────────────────────┘
+
+### Get the report
+
+`GET /api/v1/report/{execution_id}`
+
+## Local Run
+
+Prerequisites:
+
+- Python 3.11+
+- Docker
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-## 📋 Documentation
+Tests:
 
-- **[System Design Document (SDD)](SDD.md)** - Complete technical specification
-- **[Implementation Plan](IMPLEMENTATION_PLAN.md)** - Phased development roadmap
-- **[Existing Tools Integration](EXISTING_TOOLS_INTEGRATION.md)** - Standard security tools we leverage
-- **[Falco Integration Guide](FALCO_INTEGRATION.md)** - Security monitoring setup
-- **[Design Updates](DESIGN_UPDATES.md)** - Key design decisions and changes
+```bash
+pytest -q
+```
 
-## 🚀 Quick Start
+## Security Stance
 
-See [QUICKSTART.md](QUICKSTART.md) for setup and usage instructions.
+- Execute skills in sandbox, not on host.
+- Keep runtime environment minimal and non-sensitive.
+- Treat reports as decision support for trust gating.
 
-## 📊 Status
-
-**Status:** ✅ Complete Hackathon Solution
-
-## 🔒 Security
-
-**Built on Industry-Standard Tools:**
-- **Cuckoo/CAPE Sandbox**: Proven malware analysis framework
-- **Zeek**: Network protocol analysis and exfiltration detection
-- **Suricata**: Real-time IDS/IPS with threat intelligence
-- **Falco**: Kernel-level syscall monitoring
-- **osquery**: System visibility and process monitoring
-- **Elastic DED**: ML-based anomaly detection
-- **Malcolm**: Network traffic analysis and log aggregation
-- **Honeypots**: Deception endpoints for exfiltration capture
-
-**Security Features:**
-- All scans run in isolated sandboxes (Cuckoo-managed)
-- Multi-layer detection (network, runtime, ML-based)
-- Network isolation and resource limits
-- No execution against production systems
-- Comprehensive audit logging across all layers
-
-## 📝 License
-
-*To be determined*
-
-## 🤝 Contributing
-
-*Contributing guidelines coming soon*
-
----
-
-**Built to break the false sense of security in the OpenClaw ecosystem.**
+If sandboxing is unavailable, scans should be treated as non-authoritative.
