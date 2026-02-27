@@ -6,7 +6,7 @@ CLAW-BREAKER exists for one job:
 
 If a skill is malicious or risky, you want evidence before it gets near your real agent, data, or credentials.
 
-## The Job To Be Done
+## Core Decision
 
 When evaluating a new skill, you need to answer three questions fast:
 
