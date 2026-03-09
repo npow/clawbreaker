@@ -1,5 +1,7 @@
 # CLAW-BREAKER
 
+[![Docs](https://img.shields.io/badge/docs-mintlify-18a34a?style=flat-square)](https://mintlify.com/npow/clawbreaker)
+
 CLAW-BREAKER exists for one outcome:
 
 **Give you a clear trust decision before a third-party OpenClaw skill can touch your real environment.**
